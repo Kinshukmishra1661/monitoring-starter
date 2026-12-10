@@ -53,10 +53,10 @@ tests:
               action: "Clear old logs/backups (du -sh /var/* | sort -h) or grow the disk."
 
   - name: certificate with 10 days left warns
-    interval: 10m
+    interval: 1m
     input_series:
       - series: 'probe_ssl_earliest_cert_expiry{instance="https://shop.example"}'
-        values: '864000+600x12'      # time() starts at 0, so this is 10 days ahead throughout
+        values: '864000+60x120'      # time() starts at 0, so this stays 10 days ahead throughout
     alert_rule_test:
       - eval_time: 90m
         alertname: CertificateExpiringSoon
