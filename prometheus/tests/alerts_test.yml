@@ -1,0 +1,67 @@
+# Unit tests for the alert rules: `promtool test rules prometheus/tests/alerts_test.yml`
+rule_files: [../alerts.yml]
+evaluation_interval: 30s
+
+tests:
+  - name: a target down for 3 minutes fires TargetDown, a 1-minute blip does not
+    interval: 30s
+    input_series:
+      - series: 'up{job="node", instance="server-1"}'
+        values: '1 1 0 0 0 0 0 0 0'
+      - series: 'up{job="loki", instance="loki:3100"}'
+        values: '1 0 0 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: TargetDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: node, instance: server-1}
+            exp_annotations:
+              summary: "node on server-1 is not responding"
+              action: "Check the container: docker compose ps; docker compose logs node"
+
+  - name: site down fires after 2 minutes
+    interval: 30s
+    input_series:
+      - series: 'probe_success{job="sites", instance="https://shop.example"}'
+        values: '1 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: SiteDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: SiteDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: sites, instance: "https://shop.example"}
+            exp_annotations:
+              summary: "https://shop.example is down"
+              action: "Open it in a browser; check the app and its logs in Grafana (Logs panel)."
+
+  - name: disk below 10% free fires DiskAlmostFull
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{instance="server-1", mountpoint="/", fstype="ext4"}'
+        values: '5x15'
+      - series: 'node_filesystem_size_bytes{instance="server-1", mountpoint="/", fstype="ext4"}'
+        values: '100x15'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: DiskAlmostFull
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: server-1, mountpoint: "/", fstype: ext4}
+            exp_annotations:
+              summary: "/ on server-1 has less than 10% free"
+              action: "Clear old logs/backups (du -sh /var/* | sort -h) or grow the disk."
+
+  - name: certificate with 10 days left warns
+    interval: 10m
+    input_series:
+      - series: 'probe_ssl_earliest_cert_expiry{instance="https://shop.example"}'
+        values: '864000+600x12'      # time() starts at 0, so this is 10 days ahead throughout
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: CertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "https://shop.example"}
+            exp_annotations:
+              summary: "TLS certificate for https://shop.example expires in 10 days"
+              action: "Renew it, or check why auto-renewal failed."

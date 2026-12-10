@@ -1,0 +1,5 @@
+# The websites and API health endpoints to watch. Edit this list; Prometheus re-reads it automatically.
+- targets:
+    - https://example.com
+  labels:
+    site: example

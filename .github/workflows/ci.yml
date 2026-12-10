@@ -1,0 +1,80 @@
+# Validates every config with the real tools, then starts the whole stack and checks it works:
+# all scrape targets up, the uptime probe working, logs reaching Loki, the dashboard provisioned.
+# Uploads a screenshot of the dashboard as a build artifact.
+name: ci
+on: [push, pull_request]
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prometheus config and rules
+        run: |
+          docker run --rm -v "$PWD/prometheus:/etc/prometheus:ro" --entrypoint promtool prom/prometheus:v3.4.1 check config /etc/prometheus/prometheus.yml
+          docker run --rm -v "$PWD/prometheus:/etc/prometheus:ro" --entrypoint promtool prom/prometheus:v3.4.1 check rules /etc/prometheus/alerts.yml
+      - name: Alert rule unit tests
+        run: docker run --rm -v "$PWD/prometheus:/etc/prometheus:ro" --entrypoint promtool prom/prometheus:v3.4.1 test rules /etc/prometheus/tests/alerts_test.yml
+      - name: Alertmanager config
+        run: |
+          echo "000000:dummy-token" > secrets/telegram_bot_token
+          docker run --rm -v "$PWD/alertmanager:/etc/alertmanager:ro" -v "$PWD/secrets:/run/secrets:ro" --entrypoint amtool prom/alertmanager:v0.28.1 check-config /etc/alertmanager/alertmanager.yml
+      - name: Loki config
+        run: docker run --rm -v "$PWD/loki:/etc/loki:ro" grafana/loki:3.5.1 -config.file=/etc/loki/loki.yml -verify-config
+      - name: Alloy config
+        run: docker run --rm -v "$PWD/alloy:/etc/alloy:ro" grafana/alloy:v1.9.1 fmt /etc/alloy/config.alloy
+      - name: Compose file
+        run: GRAFANA_ADMIN_PASSWORD=x docker compose config --quiet
+
+  stack:
+    needs: validate
+    runs-on: ubuntu-latest
+    env:
+      GRAFANA_ADMIN_PASSWORD: ci-only-password
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the stack
+        run: |
+          echo "000000:dummy-token" > secrets/telegram_bot_token
+          echo "GRAFANA_ADMIN_PASSWORD=$GRAFANA_ADMIN_PASSWORD" > .env
+          docker compose up -d
+      - name: Wait until everything is ready
+        run: |
+          for i in $(seq 1 60); do
+            curl -fs localhost:9090/-/ready && curl -fs localhost:9093/-/ready && curl -fs localhost:3000/api/health && break
+            sleep 5
+          done
+          sleep 70   # let Prometheus complete a couple of scrapes
+      - name: All scrape targets are up
+        run: |
+          curl -s localhost:9090/api/v1/targets | python3 -c '
+          import json,sys
+          t = json.load(sys.stdin)["data"]["activeTargets"]
+          for x in t: print(x["labels"]["job"], x["scrapeUrl"], x["health"], x.get("lastError",""))
+          bad = [x for x in t if x["health"] != "up"]
+          sys.exit(1 if bad or len(t) < 5 else 0)'
+      - name: Uptime probe works
+        run: |
+          curl -s 'localhost:9090/api/v1/query?query=probe_success' | python3 -c '
+          import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(r); sys.exit(0 if r and r[0]["value"][1]=="1" else 1)'
+      - name: Alert rules loaded
+        run: |
+          curl -s localhost:9090/api/v1/rules | python3 -c '
+          import json,sys; g=json.load(sys.stdin)["data"]["groups"]; n=sum(len(x["rules"]) for x in g); print(n,"rules"); sys.exit(0 if n==8 else 1)'
+      - name: Container logs reach Loki
+        run: |
+          docker run --rm --network "$(basename "$PWD")_default" curlimages/curl:8.11.1 -s \
+            "http://loki:3100/loki/api/v1/label/container/values" | tee /tmp/labels.json
+          grep -q prometheus /tmp/labels.json
+      - name: Dashboard provisioned
+        run: curl -fs -u "admin:$GRAFANA_ADMIN_PASSWORD" localhost:3000/api/dashboards/uid/starter-overview | python3 -c 'import json,sys; d=json.load(sys.stdin)["dashboard"]; print(d["title"], len(d["panels"]), "panels")'
+      - name: Screenshot the dashboard
+        run: |
+          npm init -y >/dev/null && npm install --silent playwright@1.52.0 && npx playwright install --with-deps chromium >/dev/null
+          node scripts/screenshot.mjs dashboard.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-screenshot
+          path: dashboard.png
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail=80
