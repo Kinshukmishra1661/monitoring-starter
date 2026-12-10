@@ -68,9 +68,11 @@ jobs:
       - name: Dashboard provisioned
         run: curl -fs -u "admin:$GRAFANA_ADMIN_PASSWORD" localhost:3000/api/dashboards/uid/starter-overview | python3 -c 'import json,sys; d=json.load(sys.stdin)["dashboard"]; print(d["title"], len(d["panels"]), "panels")'
       - name: Screenshot the dashboard
+        # Runs in Playwright's own image, so it works whatever OS the runner has.
         run: |
-          npm init -y >/dev/null && npm install --silent playwright@1.52.0 && npx playwright install --with-deps chromium >/dev/null
-          node scripts/screenshot.mjs dashboard.png
+          docker run --rm --network host -v "$PWD:/work" -w /work -e GRAFANA_ADMIN_PASSWORD \
+            mcr.microsoft.com/playwright:v1.52.0-noble \
+            sh -c "npm init -y >/dev/null && npm install --silent playwright@1.52.0 && node scripts/screenshot.mjs dashboard.png"
       - uses: actions/upload-artifact@v4
         with:
           name: dashboard-screenshot
